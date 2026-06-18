@@ -6,7 +6,9 @@ import {
   warn,
   type RuntimeEnv,
 } from "openclaw/plugin-sdk/runtime-env";
+import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import WebSocket, { type RawData } from "ws";
+import type { SlackSendIdentity } from "../send.js";
 import type { SlackMessageEvent } from "../types.js";
 import type { SlackMessageHandler } from "./message-handler.js";
 import { formatUnknownError, SLACK_SOCKET_RECONNECT_POLICY } from "./reconnect-policy.js";
@@ -17,12 +19,15 @@ export type SlackRelaySourceConfig = {
   gatewayId: string;
 };
 
+export type SlackRelayIdentity = SlackSendIdentity;
+
 export async function monitorSlackRelaySource(params: {
   config: SlackRelaySourceConfig;
   handleSlackMessage: SlackMessageHandler;
   runtime: RuntimeEnv;
   abortSignal?: AbortSignal;
   setStatus?: (next: Record<string, unknown>) => void;
+  setIdentity?: (identity: SlackRelayIdentity | undefined) => void;
 }): Promise<void> {
   let reconnectAttempts = 0;
   while (!params.abortSignal?.aborted) {
@@ -43,6 +48,7 @@ export async function monitorSlackRelaySource(params: {
         runtime: params.runtime,
         abortSignal: params.abortSignal,
         setStatus: params.setStatus,
+        setIdentity: params.setIdentity,
       });
     } catch (err) {
       if (params.abortSignal?.aborted) {
@@ -72,6 +78,7 @@ export async function monitorSlackRelaySource(params: {
       await sleepWithAbort(delayMs, params.abortSignal);
     } finally {
       closeRelayWebSocket(ws);
+      params.setIdentity?.(undefined);
     }
   }
 }
@@ -129,6 +136,7 @@ function runRelayWebSocket(params: {
   runtime: RuntimeEnv;
   abortSignal?: AbortSignal;
   setStatus?: (next: Record<string, unknown>) => void;
+  setIdentity?: (identity: SlackRelayIdentity | undefined) => void;
 }): Promise<void> {
   let pending = Promise.resolve();
   return new Promise((resolve, reject) => {
@@ -154,6 +162,7 @@ function runRelayWebSocket(params: {
             data,
             handleSlackMessage: params.handleSlackMessage,
             setStatus: params.setStatus,
+            setIdentity: params.setIdentity,
           }),
         )
         .catch((err: unknown) => {
@@ -190,8 +199,15 @@ async function handleRelayFrame(params: {
   data: RawData;
   handleSlackMessage: SlackMessageHandler;
   setStatus?: (next: Record<string, unknown>) => void;
+  setIdentity?: (identity: SlackRelayIdentity | undefined) => void;
 }): Promise<void> {
   const frame = parseRelayFrame(params.data);
+  const hello = extractRelayHello(frame);
+  if (hello) {
+    params.setIdentity?.(hello.identity);
+    params.setStatus?.({ relayIdentity: hello.identity ?? null });
+    return;
+  }
   const event = extractRelaySlackMessageEvent(frame);
   if (!event) {
     return;
@@ -255,6 +271,40 @@ function extractRelaySlackMessageEvent(
   return {
     envelopeId: stringValue(record.event_id),
     message: event as SlackMessageEvent,
+  };
+}
+
+function extractRelayHello(
+  frame: unknown,
+): { identity: SlackRelayIdentity | undefined } | undefined {
+  const record = asRecord(frame);
+  if (!record || record.type !== "hello") {
+    return undefined;
+  }
+  return {
+    identity: extractRelayIdentity(record),
+  };
+}
+
+function extractRelayIdentity(record: Record<string, unknown>): SlackRelayIdentity | undefined {
+  const identityRecord = asRecord(record.slack_identity) ?? asRecord(record.slackIdentity);
+  if (!identityRecord) {
+    return undefined;
+  }
+  const username = normalizeOptionalString(identityRecord.username);
+  const iconUrl =
+    normalizeOptionalString(identityRecord.icon_url) ??
+    normalizeOptionalString(identityRecord.iconUrl);
+  const iconEmoji =
+    normalizeOptionalString(identityRecord.icon_emoji) ??
+    normalizeOptionalString(identityRecord.iconEmoji);
+  if (!username && !iconUrl && !iconEmoji) {
+    return undefined;
+  }
+  return {
+    ...(username ? { username } : {}),
+    ...(iconUrl ? { iconUrl } : {}),
+    ...(iconEmoji ? { iconEmoji } : {}),
   };
 }
 

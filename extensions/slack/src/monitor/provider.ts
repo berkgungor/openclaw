@@ -70,6 +70,7 @@ import {
   SLACK_SOCKET_RECONNECT_POLICY,
   waitForSlackSocketDisconnect,
 } from "./reconnect-policy.js";
+import { setSlackDefaultSendIdentity } from "./send.runtime.js";
 import { registerSlackMonitorSlashCommands } from "./slash.js";
 import type { MonitorSlackOpts } from "./types.js";
 
@@ -699,6 +700,7 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts = {}) {
         runtime,
         abortSignal: opts.abortSignal,
         setStatus: opts.setStatus,
+        setIdentity: (identity) => setSlackDefaultSendIdentity(account.accountId, identity),
       });
     } else {
       runtime.log?.(`slack http mode listening at ${slackWebhookPath}`);
@@ -711,6 +713,9 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts = {}) {
       }
     }
   } finally {
+    if (slackMode === "relay") {
+      setSlackDefaultSendIdentity(account.accountId, undefined);
+    }
     opts.abortSignal?.removeEventListener("abort", stopOnAbort);
     unregisterHttpHandler?.();
     await gracefulStop();
